@@ -1,0 +1,63 @@
+name: Sync tested group main to Vercel
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: sync-shiba-production
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'Hunter20041004/uk-study-finance' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Mirror only the tested head, without executing upstream code
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream=Frankfangcode/uk-study-finance
+          api="repos/$upstream"
+          head_sha() { gh api "$api/git/ref/heads/main" --jq .object.sha; }
+          source=$(head_sha)
+          [[ $source =~ ^[a-f0-9]{40}$ ]]
+          current=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" --jq '.parents[-1].sha')
+          echo "Latest group main: $source"
+          if [[ $source == "$current" ]]; then
+            echo "Already synced"
+            exit 0
+          fi
+          run=$(gh api "$api/actions/workflows/test.yml/runs?event=push&branch=main&head_sha=$source&per_page=1")
+          if ! jq -e --arg sha "$source" '.workflow_runs[0] | .head_sha==$sha and .head_repository.id==1455055631 and .conclusion=="success"' <<<"$run" >/dev/null; then
+            echo "No successful tests for this exact commit. Keeping production unchanged."
+            exit 0
+          fi
+          id=$(jq -r '.workflow_runs[0].id' <<<"$run")
+          gh api "$api/actions/runs/$id/jobs?per_page=100" | jq -e '
+            [.jobs[] | select(.conclusion=="success") | .name] |
+            (index("node") != null and index("agent_c") != null)'
+          # Keep the fork's own workflows. Refuse to overwrite independent edits.
+          git init -q
+          gh auth setup-git --hostname github.com
+          git remote add fork "https://github.com/$GITHUB_REPOSITORY.git"
+          git fetch -q --no-tags fork refs/heads/main
+          [[ $(git rev-parse FETCH_HEAD) == "$GITHUB_SHA" ]]
+          git fetch -q --no-tags "https://github.com/$upstream.git" refs/heads/main
+          [[ $(git rev-parse FETCH_HEAD) == "$source" ]]
+          git merge-base --is-ancestor "$current" "$source"
+          git diff --quiet "$current" "$GITHUB_SHA" -- . ':(exclude).github'
+          git read-tree "$source"
+          git restore --staged --source="$GITHUB_SHA" -- .github
+          tree=$(git write-tree)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          commit=$(git commit-tree "$tree" -p "$GITHUB_SHA" -p "$source" -m "Sync tested group main $source")
+          [[ $(head_sha) == "$source" ]]
+          git push fork "$commit:refs/heads/main"
+          echo "Synced $source as $commit"
