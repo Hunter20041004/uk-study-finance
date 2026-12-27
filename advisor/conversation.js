@@ -1,5 +1,5 @@
 import { ensurePlan, post } from "./api.js";
-import { $, button, el, fieldName } from "./base.js";
+import { $, button, el } from "./base.js";
 import { allDates, chosen, funds, plainly, target } from "./budget.js";
 import { createIntake } from "./intake.js";
 import { chips, grow, lastSaid, mine, put, speak, toChat, touched } from "./messages.js";
@@ -19,10 +19,11 @@ export function createConversation({
   pickSchool,
   resume,
   start,
+  switchSchool,
   tellPlan,
   turn,
 }) {
-  const { ASK, askNow, missing, awaitingFunds, whileConfirming } = createIntake({ take, grants });
+  const { ASK, askNow, missing, awaitingFunds, whileConfirming, startLine } = createIntake({ take, grants });
 
   /** 學生打字送出。 */
   async function hear(text) {
@@ -90,7 +91,15 @@ export function createConversation({
     }
     if (out.early && Object.keys(out.early).length) app.early = Object.assign(app.early || {}, out.early);
     var f = out.facts || {},
-      had = app.result ? funds() : null,
+      // 正在問雅思、他打「還沒考」這類的話：先不篩，不再追問
+      noTest =
+        app.asking === "ielts" && f.ielts === undefined && /還沒|沒考|沒有|跳過|不知道|先不|未考/.test(text || ""),
+      // 正在問百分制平均、他說沒有：先用 GPA，不再追問
+      noPct =
+        app.asking === "pct" && f.grade_percent === undefined && /沒有|沒寫|不知道|跳過|先不|找不到|只有/.test(text || "");
+    if (noTest) f = Object.assign({}, f, { ielts_skip: true });
+    if (noPct) f = Object.assign({}, f, { pct_skip: true });
+    var had = app.result ? funds() : null,
       k = Object.keys(f),
       mood = out.mood === "calm" ? "idle" : out.mood === "think" ? "idle" : out.mood;
     k.forEach(function (x) {
@@ -103,7 +112,11 @@ export function createConversation({
       delete app.draft.gpa;
       delete app.draft.gpa_scale;
     }
-    var lead = out.reply || (k.length ? "記下來了" : "");
+    var lead = noTest
+      ? "好，先不篩雅思"
+      : noPct
+        ? "好，先用 GPA 找"
+        : out.reply || (k.length ? "記下來了" : "");
     if (!app.result) {
       if (out.question && text) {
         app.later.push(text);
@@ -111,14 +124,7 @@ export function createConversation({
       }
       if (!k.length && !lead) lead = "我還不太確定你的意思";
       if (askNow(lead, { mood: mood })) return;
-      speak(
-        lead +
-          (app.draft.guessed
-            ? "。依你的科系，先看" + app.draft.fields.map(fieldName).join("和") + "，之後想換再跟我說"
-            : "") +
-          "。我請貓頭鷹去翻學校資料",
-        { quick: true }
-      );
+      speak(startLine(lead), { quick: true });
       sendBackground();
       return;
     }
@@ -130,6 +136,7 @@ export function createConversation({
         app.known &&
         (f.fields || f.grade_percent !== undefined || f.gpa !== undefined)
       ) {
+        if (f.grade_percent !== undefined) app.regrade = true;
         speak(lead + "，我重新比對一次", { quick: true, mood: mood });
         sendBackground();
         return;
@@ -387,15 +394,25 @@ export function createConversation({
           },
         ];
       },
-      l = [
+      l = [];
+    // 只有 GPA、學校排不出保底／適中／夢幻時，補百分制平均是最該先做的，放第一顆
+    if (
+      app.draft.grade_percent === undefined &&
+      app.result.r &&
+      (app.result.r.candidates || []).some(function (c) {
+        return c.grade && c.grade.status === "need_percentage";
+      })
+    )
+      l.push(["補百分制平均", askPct]);
+    l.push(
         [
           "我到底能不能去？",
           function (t) {
             mine(t);
             judge(t);
           },
-        ],
-      ];
+        ]
+    );
     if (!/貸|欠/.test(app.wish)) l.push(say("我不想貸款"), say("貸款最多 50 萬"));
     else
       l.push([
@@ -418,11 +435,47 @@ export function createConversation({
           mine(t);
           grants();
         },
-      ],
-      ["換一所學校", openSchools]
+      ]
     );
-    if (!app.saved) l.push(["儲存計畫", keepIt]);
+    // 以下三顆是打開面板或存檔的（帶圖示），排在最後
+    l.push(["換一所學校", switchSchool || openSchools, "list"]);
+    // 有完整日期（年月日）才放：打開申請時程，裡面有「加入行事曆」，先看到要加哪些再下載
+    var ds = allDates(chosen());
+    if (
+      ds.some(function (t) {
+        return t.date && t.date.length === 10;
+      })
+    )
+      l.push([
+        "加入行事曆",
+        function () {
+          openDates(ds);
+        },
+        "calendar",
+      ]);
+    if (!app.saved) l.push(["儲存計畫", keepIt, "save"]);
     chips(l);
+  }
+
+  function askPct(t) {
+    mine(t);
+    chips([]);
+    speak("成績單上的「歷年平均」或「學期平均」大概幾分？直接打「平均 85」也可以。有了它，我就能把學校分成保底、適中、夢幻", {
+      quick: true,
+    });
+    chips(
+      [80, 85, 90].map(function (n) {
+        return [
+          "大約 " + n + " 分",
+          function (x) {
+            mine(x);
+            chips([]);
+            act("nod");
+            take({ intent: "facts", facts: { grade_percent: n }, reply: "", mood: "calm" });
+          },
+        ];
+      })
+    );
   }
 
   function greet() {
@@ -447,5 +500,5 @@ export function createConversation({
       });
     }
   }
-  return { ASK, askNow, greet, hear, judge, nextChips, sendBackground, sendFunds };
+  return { ASK, askNow, greet, hear, judge, nextChips, sendBackground, sendFunds, startLine };
 }

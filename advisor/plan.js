@@ -23,9 +23,12 @@ import { act, team } from "./stage.js";
 import { app } from "./state.js";
 import { mix } from "./storage.js";
 
-export function createPlan({ turn, drop, nextChips, openFunds, openHelp, openPaper, tellPlan }) {
+export function createPlan({ turn, drop, nextChips, openFunds, openHelp, openPaper, switchSchool, tellPlan }) {
   function stepsView(box, c) {
-    box.appendChild(el("p", "plan-name", c.school_name_zh + "　" + title(c.program_name_zh)));
+    var head = el("div", "plan-name-row");
+    head.appendChild(el("p", "plan-name", c.school_name_zh + "　" + title(c.program_name_zh)));
+    if (switchSchool) head.appendChild(button("plain switch-school", "換一所算", switchSchool));
+    box.appendChild(head);
     var m = mix(),
       src = sourcesOf(c, m, planFor(c, funds(), m)),
       state = el("p", "plan-sum");
@@ -162,7 +165,7 @@ export function createPlan({ turn, drop, nextChips, openFunds, openHelp, openPap
       },
       m
     );
-    box.append(departure, window.Departure.bank());
+    box.append(departure, window.Departure.bank(c.school_name_zh));
     var warn = admitted(c)
       ? allDates([c]).filter(function (t) {
           return !t.date && t.text.indexOf(c.school_name_zh) === 0;
